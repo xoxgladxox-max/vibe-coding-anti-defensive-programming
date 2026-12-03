@@ -7,12 +7,19 @@ Single source of truth:
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if isinstance(_stream, io.TextIOWrapper):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
 
 BRAIN_DIR = Path.home() / ".gemini" / "antigravity" / "brain"
 CONV_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
@@ -27,11 +34,40 @@ VIEW_FILE_FULL_MARKER = "The above content shows the entire, complete file conte
 INPUT_STEP_TYPES = ("USER_INPUT", "SYSTEM_MESSAGE")
 DELIVERY_TOOL_NAMES = ("send_message", "post_message")
 
-PIPELINE_SKILL_PATH = str(Path.home() / ".gemini/config/skills/agy-dual-model-pipeline/SKILL.md")
-PIPELINE_BOUND_FILES = (
-    str(Path.home() / ".codex/skills/认知一致性/SKILL.md"),
-    str(Path.home() / ".gemini/config/skills/agy-dual-model-pipeline/references/blacklist.md"),
+
+def norm_path(p: str) -> str:
+    return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip()))).replace("\\", "/")
+
+
+def existing_or_default(candidates: tuple[Path, ...]) -> str:
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return str(candidates[0])
+
+
+PIPELINE_SKILL_PATHS = frozenset(
+    norm_path(str(p))
+    for p in (
+        Path.home() / ".gemini/config/skills/agy-dual-model-pipeline/SKILL.md",
+        Path.home() / ".gemini/config/plugins/anti-defensive-programming/skills/agy-dual-model-pipeline/SKILL.md",
+        Path.home() / ".gemini/config/plugins/anti-defensive-programming/skills/multi-model-pipeline/SKILL.md",
+        Path.home() / ".agents/skills/multi-model-pipeline/SKILL.md",
+    )
 )
+PIPELINE_BOUND_FILES = (
+    existing_or_default((
+        Path.home() / ".gemini/config/plugins/anti-defensive-programming/skills/cognitive-consistency/SKILL.md",
+        Path.home() / ".agents/skills/cognitive-consistency/SKILL.md",
+        Path.home() / ".codex/skills/认知一致性/SKILL.md",
+    )),
+    existing_or_default((
+        Path.home() / ".agents/skills/multi-model-pipeline/references/blacklist.md",
+        Path.home() / ".gemini/config/plugins/anti-defensive-programming/skills/agy-dual-model-pipeline/references/blacklist.md",
+        Path.home() / ".gemini/config/skills/agy-dual-model-pipeline/references/blacklist.md",
+    )),
+)
+PIPELINE_BOUND_NORMS = frozenset(norm_path(p) for p in PIPELINE_BOUND_FILES)
 
 
 def unquote_arg(val: Any) -> Any:
@@ -98,7 +134,8 @@ def collect_full_reads(steps: list[dict[str, Any]]) -> set[str]:
     line_spans_by_path: dict[str, list[tuple[int, int]]] = {}
     byte_spans_by_range: dict[tuple[str, int, int, int], list[tuple[int, int]]] = {}
 
-    for path, tc, result in iter_done_reads(steps):
+    for raw_path, tc, result in iter_done_reads(steps):
+        path = norm_path(raw_path)
         if path in complete:
             continue
         content = result.get("content", "")
@@ -143,16 +180,19 @@ def collect_full_reads(steps: list[dict[str, Any]]) -> set[str]:
 def collect_required_files(steps: list[dict[str, Any]]) -> list[str]:
     """Extract deduplicated activated SKILL.md files and pipeline-bound specs."""
     required_files: list[str] = []
+    seen_norms: set[str] = set()
 
     def add_skill(path_str: str) -> None:
+        n = norm_path(path_str)
         if (
-            not (path_str.endswith("/SKILL.md") or path_str in PIPELINE_BOUND_FILES)
-            or "/antigravity/builtin/skills/" in path_str
-            or path_str in required_files
+            not (n.endswith("/skill.md") or n in PIPELINE_BOUND_NORMS)
+            or "/antigravity/builtin/skills/" in n
+            or n in seen_norms
         ):
             return
+        seen_norms.add(n)
         required_files.append(path_str)
-        if path_str == PIPELINE_SKILL_PATH:
+        if n in PIPELINE_SKILL_PATHS:
             for bound_path in PIPELINE_BOUND_FILES:
                 add_skill(bound_path)
 
@@ -215,7 +255,7 @@ def evaluate_steps(event: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
         completed_steps = post_cp_steps
 
     full_reads = collect_full_reads(completed_steps)
-    unread_files = [f for f in collect_required_files(steps) if f not in full_reads]
+    unread_files = [f for f in collect_required_files(steps) if norm_path(f) not in full_reads]
     if not unread_files:
         return {"decision": "allow"} if event == "PreToolUse" else {}
 

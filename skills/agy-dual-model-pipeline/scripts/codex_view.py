@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Watch the Codex thread driven by codex_drive.py in a live Codex TUI.
 
-The user starts this once in an Antigravity terminal (a real terminal, so the
-TUI renders properly):
+The user starts this once in a terminal (a real terminal, so the TUI renders properly):
 
     codex watch          follow the lane whose turn started last
     codex watch <lane>   stay on one lane; open several terminals to watch lanes side by side
@@ -12,14 +11,15 @@ the followed lane switches threads (or another lane starts a turn), restarts the
 new one. Ctrl-C quits.
 """
 import os
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-CODEX = shutil.which("codex") or os.path.expanduser("~/.local/bin/codex")
-BASE = Path.home() / ".cache" / "agy-dual-model-pipeline" / "codex"  # see codex_drive.py
+from codex_drive import BASE, WIN_WS_HOST, WIN_WS_PORT, resolve_codex_bin
+
+CODEX = resolve_codex_bin()
+REMOTE_URL = f"ws://{WIN_WS_HOST}:{WIN_WS_PORT}" if sys.platform == "win32" else "unix://"
 SESSIONS = Path.home() / ".codex" / "sessions"
 STRIP_ENV_KEYS = ("NO_COLOR", "CODEX_CI", "CODEX_SHELL")
 
@@ -43,7 +43,8 @@ def stop(child):
     child.wait()
     # The TUI was killed mid-draw: show the cursor again and restore line mode.
     print("\033[?25h", end="", flush=True)
-    subprocess.run(["stty", "sane"])
+    if sys.platform != "win32":
+        subprocess.run(["stty", "sane"])
 
 
 def read(path):
@@ -67,7 +68,7 @@ def main():
                     # Inline mode keeps the transcript in the terminal's own
                     # scrollback, so it can be scrolled back across turns and threads.
                     child = subprocess.Popen(
-                        [CODEX, "resume", thread, "--remote", "unix://", "--no-alt-screen"],
+                        [CODEX, "resume", thread, "--remote", REMOTE_URL, "--no-alt-screen"],
                         env=tui_env(),
                     )
                 else:
